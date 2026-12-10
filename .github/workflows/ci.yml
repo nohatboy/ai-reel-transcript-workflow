@@ -20,11 +20,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      HAR_B64: ${{ secrets.HAR_B64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Decode HAR
+        run: echo "$HAR_B64" | base64 -d > ./tiktok.har
       - name: Install tool
         run: pip install -e ./tiktok_drama
       - name: List dramas
