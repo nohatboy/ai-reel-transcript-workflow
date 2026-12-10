@@ -1,0 +1,14 @@
+name: CI
+
+on:
+  push:
+    branches: [superficial-gravity]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify
+        run: echo "Workflow is working"
