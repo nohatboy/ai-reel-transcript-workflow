@@ -38,16 +38,13 @@ jobs:
             base="${f%.en.srt}"
             deepgram-stt translate "$f" --key "$DEEPGRAM_API_KEY" --out "$base.fa.srt" || echo "FAILED: $f"
           done
-      - name: Create release with fa SRTs
+      - name: Upload fa SRTs to source release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ inputs.target_tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ inputs.source_tag }}-fa"; fi
-          gh release create "$TAG" --repo ${{ github.repository }} --title "$TAG"
           cd work
           for f in *.fa.srt; do
             [ -e "$f" ] || continue
-            gh release upload "$TAG" "$f" --repo ${{ github.repository }} --clobber
+            gh release upload "${{ inputs.source_tag }}" "$f" --repo ${{ github.repository }} --clobber
             sleep 1
           done
