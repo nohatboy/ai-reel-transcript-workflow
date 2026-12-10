@@ -1,0 +1,53 @@
+name: translate-fa
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: "Release tag containing en SRTs"
+        required: true
+      target_tag:
+        description: "New release tag for fa SRTs (default: source_tag-fa)"
+        required: false
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deepgram-stt
+        run: pip install -e ./deepgram_stt
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p work
+          gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir work
+      - name: Translate en SRTs to Persian
+        run: |
+          cd work
+          for f in *.en.srt; do
+            [ -e "$f" ] || continue
+            base="${f%.en.srt}"
+            deepgram-stt translate "$f" --key "$DEEPGRAM_API_KEY" --out "$base.fa.srt" || echo "FAILED: $f"
+          done
+      - name: Create release with fa SRTs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.target_tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ inputs.source_tag }}-fa"; fi
+          gh release create "$TAG" --repo ${{ github.repository }} --title "$TAG"
+          cd work
+          for f in *.fa.srt; do
+            [ -e "$f" ] || continue
+            gh release upload "$TAG" "$f" --repo ${{ github.repository }} --clobber
+            sleep 1
+          done
