@@ -42,6 +42,8 @@ jobs:
           python -m tiktok_drama --har ./tiktok.har episodes ${{ inputs.drama_id }} --json out/episodes.json
           python -m tiktok_drama --har ./tiktok.har dramas --theme trending --limit 100 --json out/_dramas.json
           python -c "import json; d=json.load(open('out/_dramas.json')); sel=[x for x in d['dramas'] if x['drama_id']=='${{ inputs.drama_id }}']; json.dump(sel[0] if sel else {}, open('out/drama.json','w',encoding='utf-8'), ensure_ascii=False, indent=2); import os; os.remove('out/_dramas.json')"
+          python -c "import json,urllib.request; d=json.load(open('out/drama.json')); url=d.get('cover',''); 
+if url: urllib.request.urlretrieve(url,'out/cover.jpg'); print('cover downloaded' if url else 'no cover')"
       - name: Upload artifact
         if: ${{ inputs.mode == 'download' }}
         uses: actions/upload-artifact@v4
