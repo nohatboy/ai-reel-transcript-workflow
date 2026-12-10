@@ -45,12 +45,14 @@ jobs:
         with:
           name: drama-${{ inputs.drama_id }}
           path: out/
-      - name: Zip output
+      - name: Create release and upload files
         if: ${{ inputs.mode == 'download' }}
-        run: cd out && zip -r ../out.zip . && cd ..
-      - name: Create release
-        if: ${{ inputs.mode == 'download' }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: drama-${{ inputs.drama_id }}-${{ github.run_number }}
-          files: out.zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="drama-${{ inputs.drama_id }}-${{ github.run_number }}"
+          gh release create "$TAG" --repo ${{ github.repository }} --title "$TAG"
+          for f in out/*; do
+            gh release upload "$TAG" "$f" --repo ${{ github.repository }} --clobber
+            sleep 1
+          done
