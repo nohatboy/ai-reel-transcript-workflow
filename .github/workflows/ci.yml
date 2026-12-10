@@ -47,7 +47,9 @@ jobs:
           path: out/
       - name: Create release
         if: ${{ inputs.mode == 'download' }}
+        run: |
+          cd out && zip -r ../out.zip . && cd ..
         uses: softprops/action-gh-release@v2
         with:
           tag_name: drama-${{ inputs.drama_id }}-${{ github.run_number }}
-          files: out/**
+          files: out.zip
