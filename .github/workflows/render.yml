@@ -10,6 +10,16 @@ on:
         description: "Episode number to render"
         required: false
         default: "1"
+      show_badge:
+        description: "Show channel badge (true/false)"
+        required: false
+        default: "true"
+      cta_from_frame:
+        description: "Frame at which CTA appears (omit for no CTA)"
+        required: false
+      badge_json:
+        description: "Badge props JSON (omit for brand default)"
+        required: false
 
 jobs:
   render:
@@ -42,13 +52,39 @@ jobs:
           DUR=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "subtitle-render/public/ep${EP}.mp4")
           echo "duration=$DUR" >> $GITHUB_OUTPUT
           echo "ep=$EP" >> $GITHUB_OUTPUT
+      - name: Build props
+        run: |
+          python - <<'PY'
+          import json, os
+          ep = os.environ["EP"]
+          dur = float(os.environ["DUR"])
+          props = {"videoSrc": f"ep{ep}.mp4", "srtSrc": f"ep{ep}.fa.srt", "durationSec": dur}
+          show = os.environ.get("SHOW_BADGE", "true").lower()
+          if show == "false":
+              props["showBadge"] = False
+          cta = os.environ.get("CTA", "").strip()
+          if cta:
+              props["ctaFromFrame"] = int(cta)
+          badge = os.environ.get("BADGE_JSON", "").strip()
+          if badge:
+              props["badge"] = json.loads(badge)
+          with open("subtitle-render/props.json", "w") as f:
+              json.dump(props, f)
+          print(json.dumps(props))
+          PY
+        env:
+          EP: ${{ steps.dur.outputs.ep }}
+          DUR: ${{ steps.dur.outputs.duration }}
+          SHOW_BADGE: ${{ inputs.show_badge }}
+          CTA: ${{ inputs.cta_from_frame }}
+          BADGE_JSON: ${{ inputs.badge_json }}
       - name: Render with Remotion
         working-directory: subtitle-render
         run: |
           npx remotion render Episode "../rendered.mp4" \
             --gl=swiftshader \
             --browser-executable=/usr/bin/chromium-browser \
-            --props="{\"videoSrc\":\"ep${{ steps.dur.outputs.ep }}.mp4\",\"srtSrc\":\"ep${{ steps.dur.outputs.ep }}.fa.srt\",\"durationSec\":${{ steps.dur.outputs.duration }}}"
+            --props="$(cat props.json)"
       - name: Upload rendered video to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
