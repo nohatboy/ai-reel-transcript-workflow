@@ -31,10 +31,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euxo pipefail
           mkdir -p work
           gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir work
       - name: Translate en SRTs to Persian
         run: |
+          set -euxo pipefail
           cd work
           for f in *.en.srt; do
             [ -e "$f" ] || continue
@@ -45,6 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euxo pipefail
           cd work
           for f in *.fa.srt; do
             [ -e "$f" ] || continue

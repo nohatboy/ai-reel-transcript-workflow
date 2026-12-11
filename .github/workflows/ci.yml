@@ -46,6 +46,7 @@ jobs:
       - name: Download
         if: ${{ inputs.mode == 'download' }}
         run: |
+          set -euxo pipefail
           mkdir -p out
           python -m tiktok_drama --har ./tiktok.har download ${{ inputs.drama_id }} --eps ${{ inputs.eps }} --outdir out
           python -m tiktok_drama --har ./tiktok.har episodes ${{ inputs.drama_id }} --json out/episodes.json
@@ -64,6 +65,7 @@ if url: urllib.request.urlretrieve(url,'out/cover.jpg'); print('cover downloaded
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euxo pipefail
           TAG="drama-${{ inputs.drama_id }}-${{ github.run_number }}"
           gh release create "$TAG" --repo ${{ github.repository }} --title "$TAG"
           for f in out/*; do
