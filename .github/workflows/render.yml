@@ -92,7 +92,7 @@ jobs:
         working-directory: subtitle-render
         run: |
           set -euxo pipefail
-          npx remotion render Episode "../rendered.mp4" \
+          npx remotion render Episode "../rendered-ep${EP}.mp4" \
             --gl=swiftshader \
             --browser-executable=/usr/bin/chromium-browser \
             --props="$(cat props.json)"
@@ -101,5 +101,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
+          EP=$(printf "%02d" ${{ matrix.ep }})
           TAG="${{ inputs.source_tag }}"
-          gh release upload "$TAG" rendered.mp4 --repo ${{ github.repository }} --clobber
+          gh release upload "$TAG" "rendered-ep${EP}.mp4" --repo ${{ github.repository }} --clobber
