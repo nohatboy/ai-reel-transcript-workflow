@@ -27,7 +27,7 @@ jobs:
           sudo apt-get install -y chromium-browser ffmpeg
       - name: Install subtitle-render deps
         working-directory: subtitle-render
-        run: npm ci --loglevel=error
+        run: npm install --loglevel=error
       - name: Download release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
