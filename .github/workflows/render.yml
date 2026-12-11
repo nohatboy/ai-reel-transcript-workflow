@@ -7,9 +7,12 @@ on:
         description: "Release tag containing video + fa SRT"
         required: true
       ep:
-        description: "Episode number to render"
+        description: "Single episode number (used if eps is empty)"
         required: false
         default: "1"
+      eps:
+        description: "Comma-separated episodes for parallel render, e.g. 1,2,3"
+        required: false
       show_badge:
         description: "Show channel badge (true/false)"
         required: false
@@ -24,6 +27,10 @@ on:
 jobs:
   render:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ep: ${{ fromJSON(inputs.eps != '' && format('[{0}]', inputs.eps) || format('[{0}]', inputs.ep)) }}
     permissions:
       contents: write
     steps:
@@ -43,14 +50,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
-          EP=$(printf "%02d" ${{ inputs.ep }})
+          EP=$(printf "%02d" ${{ matrix.ep }})
           mkdir -p subtitle-render/public
           gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir subtitle-render/public --pattern "ep${EP}.mp4" --pattern "ep${EP}.fa.srt"
       - name: Get video duration
         id: dur
         run: |
           set -euxo pipefail
-          EP=$(printf "%02d" ${{ inputs.ep }})
+          EP=$(printf "%02d" ${{ matrix.ep }})
           DUR=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "subtitle-render/public/ep${EP}.mp4")
           echo "duration=$DUR" >> $GITHUB_OUTPUT
           echo "ep=$EP" >> $GITHUB_OUTPUT
