@@ -92,6 +92,7 @@ jobs:
         working-directory: subtitle-render
         run: |
           set -euxo pipefail
+          EP=$(printf "%02d" ${{ matrix.ep }})
           npx remotion render Episode "../rendered-ep${EP}.mp4" \
             --gl=swiftshader \
             --browser-executable=/usr/bin/chromium-browser \
