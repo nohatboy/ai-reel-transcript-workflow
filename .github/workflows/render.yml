@@ -32,20 +32,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          EP=$(printf "%02d" ${{ inputs.ep }})
           mkdir -p subtitle-render/public
-          gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir subtitle-render/public --pattern "ep${{ inputs.ep }}.mp4" --pattern "ep${{ inputs.ep }}.fa.srt"
+          gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir subtitle-render/public --pattern "ep${EP}.mp4" --pattern "ep${EP}.fa.srt"
       - name: Get video duration
         id: dur
         run: |
-          DUR=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "subtitle-render/public/ep${{ inputs.ep }}.mp4")
+          EP=$(printf "%02d" ${{ inputs.ep }})
+          DUR=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "subtitle-render/public/ep${EP}.mp4")
           echo "duration=$DUR" >> $GITHUB_OUTPUT
+          echo "ep=$EP" >> $GITHUB_OUTPUT
       - name: Render with Remotion
         working-directory: subtitle-render
         run: |
           npx remotion render Episode "../rendered.mp4" \
             --gl=swiftshader \
             --browser-executable=/usr/bin/chromium-browser \
-            --props="{\"videoSrc\":\"ep${{ inputs.ep }}.mp4\",\"srtSrc\":\"ep${{ inputs.ep }}.fa.srt\",\"durationSec\":${{ steps.dur.outputs.duration }}}"
+            --props="{\"videoSrc\":\"ep${{ steps.dur.outputs.ep }}.mp4\",\"srtSrc\":\"ep${{ steps.dur.outputs.ep }}.fa.srt\",\"durationSec\":${{ steps.dur.outputs.duration }}}"
       - name: Upload rendered video to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
