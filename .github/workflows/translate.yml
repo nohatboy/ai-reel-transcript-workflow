@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: write
     env:
-      DEEPGRAM_API_KEY: ${{ inputs.deepgram_api_key }}
+      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

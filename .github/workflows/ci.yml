@@ -27,7 +27,7 @@ jobs:
     permissions:
       contents: write
     env:
-      HAR_B64: ${{ inputs.har_b64 }}
+      HAR_B64: ${{ secrets.HAR_B64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
