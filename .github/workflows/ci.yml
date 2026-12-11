@@ -17,6 +17,9 @@ on:
       release_tag:
         description: "Release tag to delete (for delete mode)"
         required: false
+      har_b64:
+        description: "Base64 of trimmed HAR (session keys)"
+        required: false
 
 jobs:
   run:
@@ -24,7 +27,7 @@ jobs:
     permissions:
       contents: write
     env:
-      HAR_B64: ${{ secrets.HAR_B64 }}
+      HAR_B64: ${{ inputs.har_b64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

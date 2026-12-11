@@ -6,6 +6,9 @@ on:
       source_tag:
         description: "Release tag containing en SRTs"
         required: true
+      deepgram_api_key:
+        description: "Deepgram API key"
+        required: false
       target_tag:
         description: "New release tag for fa SRTs (default: source_tag-fa)"
         required: false
@@ -16,7 +19,7 @@ jobs:
     permissions:
       contents: write
     env:
-      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+      DEEPGRAM_API_KEY: ${{ inputs.deepgram_api_key }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
