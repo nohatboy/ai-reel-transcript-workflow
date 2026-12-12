@@ -99,7 +99,9 @@ def cmd_download(args: argparse.Namespace) -> int:
         c = r["caption"] if isinstance(r["caption"], int) else (r["caption"] or "no caption")
         print(f"  ep{r['episode']:02d} id={r['id']} video={v} caption={c}")
     print(f"manifest -> {report['manifest']}")
-    return 0 if report["videos_ok"] == report["total"] and report["captions_ok"] == report["total"] else 1
+    # Missing captions on some episodes (TikTok has no caption track for them)
+    # must not fail the whole download — videos are the essential payload.
+    return 0 if report["videos_ok"] == report["total"] else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
