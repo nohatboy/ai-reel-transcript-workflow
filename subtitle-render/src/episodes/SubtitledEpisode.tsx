@@ -42,10 +42,20 @@ export const SubtitledEpisode: React.FC<EpisodeProps> = ({
   const { delayRender, continueRender, cancelRender } = useDelayRender();
   const [handle] = useState(() => delayRender("Loading subtitles"));
 
+  // SRT cue indexes sometimes use Persian/Arabic-Indic digits, which strict
+  // parsers reject (zero cues). Normalize digit-only lines to ASCII first.
+  const normalizeCueDigits = (value: string): string =>
+    value.replace(/^[٠-٩۰-۹]+(\s*)$/gm, (match) =>
+      match.replace(/[٠-٩۰-۹]/g, (d) => {
+        const fa = "۰۱۲۳۴۵۶۷۸۹".indexOf(d);
+        return String(fa >= 0 ? fa : "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+      }),
+    );
+
   const fetchCaptions = useCallback(async () => {
     try {
       const response = await fetch(staticFile(srtSrc));
-      const text = await response.text();
+      const text = normalizeCueDigits(await response.text());
       const { captions: parsed } = parseSrt({ input: text });
       // Drop empty-text cues (e.g. a non-speech audio artifact the model left
       // without a translation) — an empty cue draws a blank pill mid-video.

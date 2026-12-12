@@ -34,6 +34,28 @@ jobs:
           set -euxo pipefail
           mkdir -p work
           gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir work
+      - name: STT rescue for episodes without captions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uxo pipefail
+          cd work
+          for mp4 in ep*.mp4; do
+            [ -e "$mp4" ] || continue
+            base="${mp4%.mp4}"
+            [ -e "$base.en.srt" ] && continue
+            echo "no en captions for $base — STT rescue via Deepgram nova-3"
+            ok=0
+            for attempt in 1 2; do
+              if deepgram-stt transcribe "$mp4" --lang en --srt-out "$base.en.srt" --key "$DEEPGRAM_API_KEY"; then ok=1; break; fi
+              echo "STT attempt $attempt failed for $mp4"
+            done
+            if [ "$ok" = 1 ]; then
+              gh release upload "${{ inputs.source_tag }}" "$base.en.srt" --repo ${{ github.repository }} --clobber || true
+            else
+              echo "STT rescue failed for $mp4 (silent?) — episode stays caption-less"
+            fi
+          done
       - name: Translate en SRTs to Persian
         run: |
           set -euxo pipefail

@@ -91,12 +91,22 @@ jobs:
       - name: Render with Remotion
         working-directory: subtitle-render
         run: |
-          set -euxo pipefail
+          set -uxo pipefail
           EP=$(printf "%02d" ${{ matrix.ep }})
-          npx remotion render Episode "../rendered-ep${EP}.mp4" \
-            --gl=swiftshader \
-            --browser-executable=/usr/bin/chromium-browser \
-            --props="$(cat props.json)"
+          ok=0
+          for attempt in 1 2; do
+            if npx remotion render Episode "../rendered-ep${EP}.mp4" \
+              --gl=swiftshader \
+              --browser-executable=/usr/bin/chromium-browser \
+              --props="$(cat props.json)"; then ok=1; break; fi
+            echo "render attempt $attempt failed for ep${EP}"
+          done
+          [ "$ok" = 1 ] || exit 1
+          set -e
+          test -s "../rendered-ep${EP}.mp4"
+          size=$(stat -c%s "../rendered-ep${EP}.mp4")
+          if [ "$size" -le 10000 ]; then echo "rendered file too small: $size bytes"; exit 1; fi
+          echo "rendered ep${EP}: $size bytes"
       - name: Upload rendered video to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
