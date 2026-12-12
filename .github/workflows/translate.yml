@@ -42,6 +42,9 @@ jobs:
           for f in *.en.srt; do
             [ -e "$f" ] || continue
             base="${f%.en.srt}"
+            # Retry-friendly: the download above fetched the whole release,
+            # so an existing .fa.srt means this episode already translated.
+            if [ -e "$base.fa.srt" ]; then echo "SKIP $f (fa already exists)"; continue; fi
             ok=0
             for attempt in 1 2 3; do
               if deepgram-stt translate "$f" --key "$DEEPGRAM_API_KEY" --out "$base.fa.srt"; then
