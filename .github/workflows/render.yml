@@ -16,7 +16,7 @@ on:
       show_badge:
         description: "Show channel badge (true/false)"
         required: false
-        default: "true"
+        default: "false"
       cta_from_frame:
         description: "Frame at which CTA appears (omit for no CTA)"
         required: false
@@ -69,9 +69,9 @@ jobs:
           ep = os.environ["EP"]
           dur = float(os.environ["DUR"])
           props = {"videoSrc": f"ep{ep}.mp4", "srtSrc": f"ep{ep}.fa.srt", "durationSec": dur}
-          show = os.environ.get("SHOW_BADGE", "true").lower()
-          if show == "false":
-              props["showBadge"] = False
+          show = os.environ.get("SHOW_BADGE", "false").lower()
+          if show == "true":
+              props["showBadge"] = True
           cta = os.environ.get("CTA", "").strip()
           if cta:
               props["ctaFromFrame"] = int(cta)

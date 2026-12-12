@@ -23,7 +23,7 @@ import { LottieDemo } from "./overlays/LottieDemo";
 //
 // durationSec = the source video's probe duration; calculateMetadata turns it
 // into durationInFrames so the single composition fits any episode.
-// "showBadge": false in --props gives a clean no-badge export.
+// No watermark by default; opt in per-render with "showBadge": true in --props.
 //
 // Compositions are grouped with <Folder> (names are ASCII-only by rule) so the
 // Studio sidebar stays navigable as more compositions are added — add a new

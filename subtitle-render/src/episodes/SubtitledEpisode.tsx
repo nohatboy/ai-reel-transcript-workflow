@@ -15,8 +15,9 @@ export type EpisodeProps = {
   readonly durationSec?: number;
   /** Frame at which the follow/like/comment CTA appears; omit for no CTA. */
   readonly ctaFromFrame?: number;
-  /** Show the channel badge (emblem + @handle). false = clean export.
-   *  Stays the master switch for the badge below. */
+  /** Show the channel badge (emblem + @handle). Off by default for a clean
+   *  export; opt in per-render with showBadge: true. Stays the master switch
+   *  for the badge below. */
   readonly showBadge?: boolean;
   /**
    * Page-aware channel badge — the series page settings + page identity flow
@@ -34,7 +35,7 @@ export const SubtitledEpisode: React.FC<EpisodeProps> = ({
   videoSrc,
   srtSrc,
   ctaFromFrame,
-  showBadge = true,
+  showBadge = false,
   badge,
 }) => {
   const [captions, setCaptions] = useState<Caption[] | null>(null);

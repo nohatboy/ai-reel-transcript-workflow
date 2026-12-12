@@ -55,6 +55,7 @@ export const PersianSubtitles: React.FC<{
 
   // Keep the Persian subtitle below source-language captions and above
   // Instagram Reels' bottom UI, which covers roughly 18% of the frame.
+  // 18.5% from the bottom: slightly lower than before, still clear of the UI.
   const sideMargin = Math.round(width * 0.07);
   const fontSize = Math.round(width * 0.052); // ~30px on a 576px-wide frame
 
@@ -64,7 +65,7 @@ export const PersianSubtitles: React.FC<{
         position: "absolute",
         left: sideMargin,
         right: sideMargin,
-        bottom: Math.round(height * 0.2),
+        bottom: Math.round(height * 0.185),
         display: "flex",
         justifyContent: "center",
         opacity,
