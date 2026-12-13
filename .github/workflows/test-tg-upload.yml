@@ -32,6 +32,10 @@ on:
         type: boolean
         required: false
         default: false
+      cover_asset:
+        description: Optional release asset to use as cover.jpg instead of the extracted frame
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -56,6 +60,11 @@ jobs:
             ffmpeg -y -v error -ss 1 -i "${{ inputs.asset }}" -frames:v 1 -q:v 3 cover.jpg
             ls -lh cover.jpg
             ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1 cover.jpg
+          fi
+          if [ -n "${{ inputs.cover_asset }}" ]; then
+            gh release download "${{ inputs.tag }}" --pattern "${{ inputs.cover_asset }}" --repo "${{ github.repository }}" --dir .
+            ls -lh "${{ inputs.cover_asset }}"
+            ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1 "${{ inputs.cover_asset }}"
           fi
 
       - name: Upload to Telegram via Bot API multipart
