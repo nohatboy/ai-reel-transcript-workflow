@@ -27,6 +27,11 @@ on:
         description: Optional height metadata passed to sendVideo (empty = omit)
         required: false
         default: ""
+      with_cover:
+        description: Attach a cover extracted from the video (true/false)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -47,6 +52,11 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           fi
           ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1 "${{ inputs.asset }}"
+          if [ "${{ inputs.with_cover }}" = "true" ]; then
+            ffmpeg -y -v error -ss 1 -i "${{ inputs.asset }}" -frames:v 1 -q:v 3 cover.jpg
+            ls -lh cover.jpg
+            ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1 cover.jpg
+          fi
 
       - name: Upload to Telegram via Bot API multipart
         env:
@@ -56,6 +66,7 @@ jobs:
           CAPTION: ${{ inputs.caption }}
           WIDTH: ${{ inputs.width }}
           HEIGHT: ${{ inputs.height }}
+          WITH_COVER: ${{ inputs.with_cover }}
         run: |
           set -euo pipefail
           if [ -z "${BOT_TOKEN:-}" ]; then
@@ -71,6 +82,7 @@ jobs:
           )
           if [ -n "${WIDTH:-}" ]; then args+=(-F "width=${WIDTH}"); fi
           if [ -n "${HEIGHT:-}" ]; then args+=(-F "height=${HEIGHT}"); fi
+          if [ "${WITH_COVER:-}" = "true" ]; then args+=(-F "thumbnail=@cover.jpg" -F "cover=attach://thumbnail"); fi
           if ! curl -sS --fail-with-body "${args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
             echo "curl upload failed:"
             cat tg-response.json 2>/dev/null || true
@@ -86,9 +98,11 @@ jobs:
           fsize=$(jq -r '.result.video.file_size' tg-response.json)
           vwidth=$(jq -r '.result.video.width' tg-response.json)
           vheight=$(jq -r '.result.video.height' tg-response.json)
+          has_thumb=$(jq -r 'if .result.video.thumbnail then "yes" else "no" end' tg-response.json)
+          has_cover=$(jq -r 'if .result.video.cover then "yes" else "no" end' tg-response.json)
           message_id=$(jq -r '.result.message_id' tg-response.json)
-          echo "TG_OK elapsed_sec=${elapsed} message_id=${message_id} duration=${duration} file_size=${fsize} width=${vwidth} height=${vheight} file_id_len=${#file_id}"
+          echo "TG_OK elapsed_sec=${elapsed} message_id=${message_id} duration=${duration} file_size=${fsize} width=${vwidth} height=${vheight} thumb=${has_thumb} cover=${has_cover} file_id_len=${#file_id}"
           {
-            echo "TG_OK elapsed_sec=${elapsed} message_id=${message_id} duration=${duration} file_size=${fsize} width=${vwidth} height=${vheight}"
+            echo "TG_OK elapsed_sec=${elapsed} message_id=${message_id} duration=${duration} file_size=${fsize} width=${vwidth} height=${vheight} thumb=${has_thumb} cover=${has_cover}"
             echo "file_id=${file_id}"
           } >> "$GITHUB_STEP_SUMMARY"
