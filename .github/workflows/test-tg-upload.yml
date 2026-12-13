@@ -1,0 +1,76 @@
+name: test-tg-upload
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to download the asset from
+        required: true
+        default: drama-7716797007230309428-37
+      asset:
+        description: Release asset file name
+        required: true
+        default: rendered-ep01.mp4
+      chat_id:
+        description: Telegram chat id to send the test video to
+        required: true
+        default: "733089022"
+      caption:
+        description: Caption for the test message
+        required: false
+        default: "GitHub Actions runner upload test (Release asset -> Telegram)"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "${{ inputs.tag }}" --pattern "${{ inputs.asset }}" --dir .
+          ls -lh "${{ inputs.asset }}"
+          echo "asset_bytes=$(stat -c '%s' "${{ inputs.asset }}")"
+
+      - name: Upload to Telegram via Bot API multipart
+        env:
+          BOT_TOKEN: ${{ secrets.TEST_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          ASSET: ${{ inputs.asset }}
+          CAPTION: ${{ inputs.caption }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BOT_TOKEN:-}" ]; then
+            echo "TEST_BOT_TOKEN secret is missing"
+            exit 1
+          fi
+          start=$(date +%s)
+          if ! curl -sS --fail-with-body \
+              -F "chat_id=${CHAT_ID}" \
+              -F "video=@${ASSET}" \
+              -F "supports_streaming=true" \
+              -F "caption=${CAPTION}" \
+              "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" \
+              -o tg-response.json; then
+            echo "curl upload failed:"
+            cat tg-response.json 2>/dev/null || true
+            exit 1
+          fi
+          elapsed=$(( $(date +%s) - start ))
+          if ! jq -e '.ok == true' tg-response.json >/dev/null; then
+            cat tg-response.json
+            exit 1
+          fi
+          file_id=$(jq -r '.result.video.file_id' tg-response.json)
+          duration=$(jq -r '.result.video.duration' tg-response.json)
+          fsize=$(jq -r '.result.video.file_size' tg-response.json)
+          message_id=$(jq -r '.result.message_id' tg-response.json)
+          echo "TG_OK elapsed_sec=${elapsed} message_id=${message_id} duration=${duration} file_size=${fsize} file_id_len=${#file_id}"
+          {
+            echo "TG_OK elapsed_sec=${elapsed} message_id=${message_id} duration=${duration} file_size=${fsize}"
+            echo "file_id=${file_id}"
+          } >> "$GITHUB_STEP_SUMMARY"
