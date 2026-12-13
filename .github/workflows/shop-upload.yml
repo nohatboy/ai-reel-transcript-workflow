@@ -1,0 +1,250 @@
+name: shop-upload
+
+# Uploads the CLEAN rendered episodes of a release to the Telegram shop's
+# storage channel and registers them in the shop (register-by-file_id).
+# The runner downloads each asset and multipart-uploads it to Telegram
+# directly (Telegram refuses to fetch GitHub release URLs itself), so no
+# video bytes pass through any Worker. Sequential per episode with resume:
+# episodes already present in the shop are skipped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag with rendered-epNN.mp4 assets
+        required: true
+      bot_drama_id:
+        description: Drama id in the shop (from POST /api/dramas)
+        required: true
+      shop_base_url:
+        description: Shop Worker base URL (no trailing slash needed)
+        required: true
+      channel_id:
+        description: Telegram channel the shop bot posts videos to
+        required: true
+        default: "@seryal_hoshmasnoyi"
+      episodes:
+        description: "Comma list (e.g. 1,2,3) or all = every rendered episode in the release"
+        required: false
+        default: "all"
+      cover_asset:
+        description: Release asset used once as the series cover (empty = skip)
+        required: false
+        default: "cover.jpg"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shop-upload-${{ inputs.bot_drama_id }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      BOT_TOKEN: ${{ secrets.SHOP_BOT_TOKEN }}
+      SHOP_API_KEY: ${{ secrets.SHOP_API_KEY }}
+      TAG: ${{ inputs.tag }}
+      BOT_DRAMA_ID: ${{ inputs.bot_drama_id }}
+      SHOP_BASE_URL: ${{ inputs.shop_base_url }}
+      CHANNEL_ID: ${{ inputs.channel_id }}
+      EPISODES_INPUT: ${{ inputs.episodes }}
+      COVER_ASSET: ${{ inputs.cover_asset }}
+    steps:
+      - name: Validate secrets and tools
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ -z "${BOT_TOKEN:-}" ]; then echo "::error::SHOP_BOT_TOKEN secret is missing (repo Settings → Secrets → Actions)"; missing=1; fi
+          if [ -z "${SHOP_API_KEY:-}" ]; then echo "::error::SHOP_API_KEY secret is missing (must match the shop Worker API_KEY)"; missing=1; fi
+          if [ "$missing" = "1" ]; then exit 1; fi
+          SHOP_BASE_URL="${SHOP_BASE_URL%/}"
+          echo "SHOP_BASE_URL=$SHOP_BASE_URL" >> "$GITHUB_ENV"
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
+
+      - name: Resolve episode list (requested minus already in shop)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Existing episodes in the shop (resume support), paginated.
+          existing=""
+          page=1
+          while :; do
+            resp=$(curl -sS --retry 3 --retry-delay 5 -H "Authorization: Bearer ${SHOP_API_KEY}" \
+              "${SHOP_BASE_URL}/api/dramas/${BOT_DRAMA_ID}/episodes?page=${page}&pageSize=100")
+            if ! echo "$resp" | jq -e '.items' >/dev/null 2>&1; then
+              echo "::error::Cannot list shop episodes: $(echo "$resp" | head -c 300)"
+              exit 1
+            fi
+            nums=$(echo "$resp" | jq -r '.items[].ep_number')
+            if [ -n "$nums" ]; then
+              existing=$(printf "%s\n%s" "$existing" "$nums")
+            fi
+            has_next=$(echo "$resp" | jq -r '.hasNext // false')
+            if [ "$has_next" != "true" ]; then break; fi
+            page=$((page + 1))
+          done
+
+          # Requested episodes.
+          requested=""
+          if [ -z "${EPISODES_INPUT:-}" ] || [ "$EPISODES_INPUT" = "all" ]; then
+            all_eps=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+              | grep -E '^rendered-ep[0-9]+\.mp4$' \
+              | sed -E 's/^rendered-ep0*([0-9]+)\.mp4$/\1/' | sort -n)
+            requested="$all_eps"
+          else
+            requested=$(echo "$EPISODES_INPUT" | tr ',' '\n' | sed -E 's/^ *0*([0-9]+) *$/\1/' | grep -E '^[0-9]+$' | sort -n -u)
+          fi
+          if [ -z "$requested" ]; then
+            echo "::error::No episodes resolved (tag=$TAG episodes=$EPISODES_INPUT)"
+            exit 1
+          fi
+
+          missing_eps=""
+          for ep in $requested; do
+            if ! echo "$existing" | grep -qx "$ep"; then
+              missing_eps=$(printf "%s\n%s" "$missing_eps" "$ep")
+            fi
+          done
+          missing_eps=$(echo "$missing_eps" | grep -E '^[0-9]+$' || true)
+
+          echo "requested=$(echo $requested | tr '\n' ' ')"
+          echo "already_in_shop=$(echo $existing | tr '\n' ' ')"
+          echo "missing=$(echo $missing_eps | tr '\n' ' ')"
+          {
+            echo "### Shop upload plan"
+            echo "- Tag: \`$TAG\`"
+            echo "- Requested: $(echo $requested | wc -w) episode(s)"
+            echo "- Already in shop: $(echo "$existing" | grep -cE '^[0-9]+$' || true)"
+            echo "- To upload now: $(echo "$missing_eps" | grep -cE '^[0-9]+$' || true)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf "%s\n" "$missing_eps" > missing-eps.txt
+
+      - name: Upload missing episodes to Telegram and register in shop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          if [ ! -s missing-eps.txt ]; then
+            echo "Nothing to upload — shop already complete for this list."
+            exit 0
+          fi
+          failed=""
+          uploaded=0
+          http_body() { head -c 500 "$1" 2>/dev/null || true; }
+
+          for ep in $(cat missing-eps.txt); do
+            pad=$(printf "%02d" "$ep")
+            asset="rendered-ep${pad}.mp4"
+            ok=0
+            for attempt in 1 2 3; do
+              echo "--- Episode $ep ($asset) attempt $attempt/3"
+              if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir . --clobber; then
+                echo "download failed"; sleep $((attempt * 10)); continue
+              fi
+              dur_raw=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$asset" 2>/dev/null || echo "0")
+              duration_int=$(awk -v d="$dur_raw" 'BEGIN{printf "%d", d+0.5}')
+              dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$asset" 2>/dev/null || echo "")
+              width="${dims%%x*}"; height="${dims##*x}"
+              tg_args=(-F "chat_id=${CHANNEL_ID}" -F "video=@${asset}" -F "supports_streaming=true")
+              if [ -n "${width:-}" ] && [ -n "${height:-}" ] && [ "$width" != "$height" ]; then
+                tg_args+=(-F "width=${width}" -F "height=${height}")
+              fi
+              if ! curl -sS --max-time 1800 "${tg_args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
+                echo "Telegram upload curl failed"; sleep $((attempt * 15)); continue
+              fi
+              if ! jq -e '.ok == true' tg-response.json >/dev/null 2>&1; then
+                echo "Telegram rejected upload: $(http_body tg-response.json)"
+                sleep $((attempt * 15)); continue
+              fi
+              file_id=$(jq -r '.result.video.file_id' tg-response.json)
+              message_id=$(jq -r '.result.message_id' tg-response.json)
+              payload=$(jq -n --argjson ep "$ep" --arg fid "$file_id" --argjson dur "$duration_int" --argjson mid "$message_id" \
+                '{ep_number:$ep, file_id:$fid, channel_message_id:$mid, duration_sec:$dur}')
+              reg_code=$(curl -sS --retry 2 -o reg-response.json -w "%{http_code}" -X POST \
+                -H "Authorization: Bearer ${SHOP_API_KEY}" -H "Content-Type: application/json" \
+                -d "$payload" "${SHOP_BASE_URL}/api/dramas/${BOT_DRAMA_ID}/episodes/register" || echo "000")
+              if [ "$reg_code" = "200" ] || [ "$reg_code" = "201" ]; then
+                ok=1; break
+              fi
+              if [ "$reg_code" = "409" ]; then
+                # Another attempt already registered an upload of this episode; accept if present.
+                single=$(curl -sS -H "Authorization: Bearer ${SHOP_API_KEY}" "${SHOP_BASE_URL}/api/dramas/${BOT_DRAMA_ID}/episodes/${ep}" || true)
+                if echo "$single" | jq -e '.episode.ep_number' >/dev/null 2>&1; then
+                  echo "Episode $ep already registered (409 tolerated)."
+                  ok=1; break
+                fi
+              fi
+              echo "Shop register failed HTTP $reg_code: $(http_body reg-response.json)"
+              sleep $((attempt * 15))
+            done
+            rm -f "$asset"
+            if [ "$ok" = "1" ]; then
+              uploaded=$((uploaded + 1))
+              echo "Episode $ep OK"
+            else
+              failed=$(printf "%s\n%s" "$failed" "$ep")
+              echo "::error::Episode $ep failed after 3 attempts"
+            fi
+          done
+
+          failed_clean=$(echo "$failed" | grep -E '^[0-9]+$' || true)
+          {
+            echo "### Upload result"
+            echo "- Uploaded this run: $uploaded"
+            echo "- Failed: ${failed_clean:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$failed_clean" ]; then
+            echo "::error::Failed episodes: $failed_clean"
+            exit 1
+          fi
+
+      - name: Register series cover (once)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          if [ -z "${COVER_ASSET:-}" ]; then
+            echo "No cover asset requested — skipping."
+            exit 0
+          fi
+          drama_resp=$(curl -sS --retry 3 -H "Authorization: Bearer ${SHOP_API_KEY}" "${SHOP_BASE_URL}/api/dramas/${BOT_DRAMA_ID}")
+          thumb=$(echo "$drama_resp" | jq -r '.drama.thumbnail_file_id // ""' 2>/dev/null || echo "")
+          if [ -n "$thumb" ]; then
+            echo "Cover already registered — skipping."
+            exit 0
+          fi
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if ! echo "$assets" | grep -qx "$COVER_ASSET"; then
+            echo "::warning::Cover asset '$COVER_ASSET' not in release $TAG — skipping cover."
+            exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$COVER_ASSET" --dir . --clobber
+          for attempt in 1 2 3; do
+            if curl -sS --max-time 600 -F "chat_id=${CHANNEL_ID}" -F "photo=@${COVER_ASSET}" \
+                 "https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto" -o tg-cover.json \
+               && jq -e '.ok == true' tg-cover.json >/dev/null 2>&1; then
+              break
+            fi
+            echo "Cover upload attempt $attempt failed: $(head -c 300 tg-cover.json 2>/dev/null)"
+            if [ "$attempt" = "3" ]; then
+              echo "::error::Cover upload failed after 3 attempts"
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+          cover_file_id=$(jq -r '.result.photo | last | .file_id' tg-cover.json)
+          reg_code=$(curl -sS -o reg-cover.json -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer ${SHOP_API_KEY}" -H "Content-Type: application/json" \
+            -d "{\"file_id\":\"${cover_file_id}\"}" "${SHOP_BASE_URL}/api/dramas/${BOT_DRAMA_ID}/cover/register")
+          if [ "$reg_code" != "200" ]; then
+            echo "::error::Cover register failed HTTP $reg_code: $(head -c 500 reg-cover.json)"
+            exit 1
+          fi
+          echo "Cover registered."
+          echo "Cover: registered" >> "$GITHUB_STEP_SUMMARY"
