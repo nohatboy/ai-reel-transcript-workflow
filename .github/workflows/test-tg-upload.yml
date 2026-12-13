@@ -32,7 +32,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release download "${{ inputs.tag }}" --pattern "${{ inputs.asset }}" --dir .
+          gh release download "${{ inputs.tag }}" --pattern "${{ inputs.asset }}" --repo "${{ github.repository }}" --dir .
           ls -lh "${{ inputs.asset }}"
           echo "asset_bytes=$(stat -c '%s' "${{ inputs.asset }}")"
 
