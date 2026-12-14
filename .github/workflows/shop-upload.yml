@@ -217,9 +217,12 @@ jobs:
               duration_int=$(awk -v d="$dur_raw" 'BEGIN{printf "%d", d+0.5}')
               dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$asset" 2>/dev/null || echo "")
               width="${dims%%x*}"; height="${dims##*x}"
-              tg_args=(-F "chat_id=${CHANNEL_ID}" -F "video=@${asset}" -F "supports_streaming=true")
+              # NOTE: chat_id may be an @channel username — curl -F treats a value
+              # starting with @ as a filename (error 26), so literal fields use
+              # --form-string; only the file field uses -F.
+              tg_args=(--form-string "chat_id=${CHANNEL_ID}" -F "video=@${asset}" --form-string "supports_streaming=true")
               if [ -n "${width:-}" ] && [ -n "${height:-}" ] && [ "$width" != "$height" ]; then
-                tg_args+=(-F "width=${width}" -F "height=${height}")
+                tg_args+=(--form-string "width=${width}" --form-string "height=${height}")
               fi
               echo "telegram upload starting at $(date -u +%H:%M:%SZ) duration=${duration_int}s ${width}x${height}"
               if ! curl -sS --max-time 600 -w "\nHTTP %{http_code} time_total=%{time_total}s size_upload=%{size_upload}\n" "${tg_args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
@@ -295,7 +298,7 @@ jobs:
           fi
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$COVER_ASSET" --dir . --clobber
           for attempt in 1 2 3; do
-            if curl -sS --max-time 600 -F "chat_id=${CHANNEL_ID}" -F "photo=@${COVER_ASSET}" \
+            if curl -sS --max-time 600 --form-string "chat_id=${CHANNEL_ID}" -F "photo=@${COVER_ASSET}" \
                  "https://api.telegram.org/bot${BOT_TOKEN}/sendPhoto" -o tg-cover.json \
                && jq -e '.ok == true' tg-cover.json >/dev/null 2>&1; then
               break
