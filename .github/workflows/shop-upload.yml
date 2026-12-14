@@ -137,10 +137,17 @@ jobs:
           failed=""
           uploaded=0
           http_body() { head -c 500 "$1" 2>/dev/null || true; }
+          # Actual asset names in the release (padding varies: ep1/ep01/ep001) —
+          # resolve per episode instead of assuming one fixed pattern.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > release-assets.txt || true
 
           for ep in $(cat missing-eps.txt); do
-            pad=$(printf "%02d" "$ep")
-            asset="rendered-ep${pad}.mp4"
+            asset=$(grep -E "^rendered-ep0*${ep}\\.mp4$" release-assets.txt | head -n 1 || true)
+            if [ -z "$asset" ]; then
+              echo "::error::Episode $ep: no rendered asset found in release $TAG"
+              failed=$(printf "%s\n%s" "$failed" "$ep")
+              continue
+            fi
             ok=0
             for attempt in 1 2 3; do
               echo "--- Episode $ep ($asset) attempt $attempt/3"
@@ -221,7 +228,8 @@ jobs:
           fi
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           if ! echo "$assets" | grep -qx "$COVER_ASSET"; then
-            echo "::warning::Cover asset '$COVER_ASSET' not in release $TAG — skipping cover."
+            echo "::warning::Cover asset '$COVER_ASSET' not in release $TAG — skipping cover (series will have no shop cover until re-run with the asset present)."
+            echo "- ⚠️ Cover skipped: asset '$COVER_ASSET' not found in release $TAG" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$COVER_ASSET" --dir . --clobber
