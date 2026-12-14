@@ -6,6 +6,13 @@ name: shop-upload
 # directly (Telegram refuses to fetch GitHub release URLs itself), so no
 # video bytes pass through any Worker. Sequential per episode with resume:
 # episodes already present in the shop are skipped.
+#
+# Per-shop secrets (bot token / shop API key) never travel in plaintext:
+# workflow inputs are visible in the run UI, so the dashboard sends them
+# AES-256-GCM-encrypted (bot_token_enc / shop_api_key_enc) and the Validate
+# step decrypts them with the repo secret SHOP_TOKEN_ENC_KEY (same value as
+# the dashboard encryption key). Empty encrypted inputs fall back to the
+# legacy repo secrets SHOP_BOT_TOKEN / SHOP_API_KEY (single-shop setups).
 
 on:
   workflow_dispatch:
@@ -31,6 +38,14 @@ on:
         description: Release asset used once as the series cover (empty = skip)
         required: false
         default: "cover.jpg"
+      bot_token_enc:
+        description: Shop bot token, AES-256-GCM encrypted by the dashboard (empty = repo secret SHOP_BOT_TOKEN)
+        required: false
+        default: ""
+      shop_api_key_enc:
+        description: Shop API key, AES-256-GCM encrypted by the dashboard (empty = repo secret SHOP_API_KEY)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -46,6 +61,9 @@ jobs:
     env:
       BOT_TOKEN: ${{ secrets.SHOP_BOT_TOKEN }}
       SHOP_API_KEY: ${{ secrets.SHOP_API_KEY }}
+      BOT_TOKEN_ENC: ${{ inputs.bot_token_enc }}
+      SHOP_API_KEY_ENC: ${{ inputs.shop_api_key_enc }}
+      SHOP_TOKEN_ENC_KEY: ${{ secrets.SHOP_TOKEN_ENC_KEY }}
       TAG: ${{ inputs.tag }}
       BOT_DRAMA_ID: ${{ inputs.bot_drama_id }}
       SHOP_BASE_URL: ${{ inputs.shop_base_url }}
@@ -57,8 +75,48 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          if [ -z "${BOT_TOKEN:-}" ]; then echo "::error::SHOP_BOT_TOKEN secret is missing (repo Settings → Secrets → Actions)"; missing=1; fi
-          if [ -z "${SHOP_API_KEY:-}" ]; then echo "::error::SHOP_API_KEY secret is missing (must match the shop Worker API_KEY)"; missing=1; fi
+          # Decrypt per-shop secrets when encrypted inputs are present (see header).
+          if [ -n "${BOT_TOKEN_ENC:-}" ] || [ -n "${SHOP_API_KEY_ENC:-}" ]; then
+            if [ -z "${SHOP_TOKEN_ENC_KEY:-}" ]; then
+              echo "::error::Encrypted shop secrets were provided but repo secret SHOP_TOKEN_ENC_KEY is missing (it must equal the dashboard encryption key)."
+              missing=1
+            elif ! command -v node >/dev/null 2>&1; then
+              echo "::error::node is required to decrypt shop secrets but is not available on this runner."
+              missing=1
+            else
+              cat > "$RUNNER_TEMP/decrypt-secret.js" <<'NODE'
+          const c = require("crypto");
+          const key = c.createHash("sha256").update(process.env.ENC_KEY).digest();
+          const raw = Buffer.from(process.env.ENC_INPUT, "base64url");
+          const iv = raw.subarray(0, 12);
+          const tag = raw.subarray(raw.length - 16);
+          const data = raw.subarray(12, raw.length - 16);
+          const d = c.createDecipheriv("aes-256-gcm", key, iv);
+          d.setAuthTag(tag);
+          process.stdout.write(Buffer.concat([d.update(data), d.final()]).toString("utf8"));
+          NODE
+              if [ -n "${BOT_TOKEN_ENC:-}" ]; then
+                if BOT_TOKEN=$(ENC_KEY="$SHOP_TOKEN_ENC_KEY" ENC_INPUT="$BOT_TOKEN_ENC" node "$RUNNER_TEMP/decrypt-secret.js"); then
+                  echo "::add-mask::${BOT_TOKEN}"
+                  echo "BOT_TOKEN=${BOT_TOKEN}" >> "$GITHUB_ENV"
+                else
+                  echo "::error::Bot token decryption failed (SHOP_TOKEN_ENC_KEY mismatch with the dashboard key?)."
+                  missing=1
+                fi
+              fi
+              if [ -n "${SHOP_API_KEY_ENC:-}" ]; then
+                if SHOP_API_KEY=$(ENC_KEY="$SHOP_TOKEN_ENC_KEY" ENC_INPUT="$SHOP_API_KEY_ENC" node "$RUNNER_TEMP/decrypt-secret.js"); then
+                  echo "::add-mask::${SHOP_API_KEY}"
+                  echo "SHOP_API_KEY=${SHOP_API_KEY}" >> "$GITHUB_ENV"
+                else
+                  echo "::error::Shop API key decryption failed (SHOP_TOKEN_ENC_KEY mismatch with the dashboard key?)."
+                  missing=1
+                fi
+              fi
+            fi
+          fi
+          if [ -z "${BOT_TOKEN:-}" ]; then echo "::error::SHOP_BOT_TOKEN secret is missing (repo Settings → Secrets → Actions) and no bot_token_enc input was given"; missing=1; fi
+          if [ -z "${SHOP_API_KEY:-}" ]; then echo "::error::SHOP_API_KEY secret is missing (must match the shop Worker API_KEY) and no shop_api_key_enc input was given"; missing=1; fi
           if [ "$missing" = "1" ]; then exit 1; fi
           SHOP_BASE_URL="${SHOP_BASE_URL%/}"
           echo "SHOP_BASE_URL=$SHOP_BASE_URL" >> "$GITHUB_ENV"
