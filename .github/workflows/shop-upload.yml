@@ -208,10 +208,11 @@ jobs:
             fi
             ok=0
             for attempt in 1 2 3; do
-              echo "--- Episode $ep ($asset) attempt $attempt/3"
-              if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir . --clobber; then
-                echo "download failed"; sleep $((attempt * 10)); continue
+              echo "--- Episode $ep ($asset) attempt $attempt/3 at $(date -u +%H:%M:%SZ)"
+              if ! timeout 600 gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir . --clobber; then
+                echo "download failed at $(date -u +%H:%M:%SZ)"; sleep $((attempt * 10)); continue
               fi
+              echo "downloaded $(stat -c%s "$asset" 2>/dev/null || echo '?') bytes at $(date -u +%H:%M:%SZ)"
               dur_raw=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$asset" 2>/dev/null || echo "0")
               duration_int=$(awk -v d="$dur_raw" 'BEGIN{printf "%d", d+0.5}')
               dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$asset" 2>/dev/null || echo "")
@@ -220,9 +221,11 @@ jobs:
               if [ -n "${width:-}" ] && [ -n "${height:-}" ] && [ "$width" != "$height" ]; then
                 tg_args+=(-F "width=${width}" -F "height=${height}")
               fi
-              if ! curl -sS --max-time 1800 "${tg_args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
-                echo "Telegram upload curl failed"; sleep $((attempt * 15)); continue
+              echo "telegram upload starting at $(date -u +%H:%M:%SZ) duration=${duration_int}s ${width}x${height}"
+              if ! curl -sS --max-time 600 -w "\nHTTP %{http_code} time_total=%{time_total}s size_upload=%{size_upload}\n" "${tg_args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
+                echo "Telegram upload curl failed at $(date -u +%H:%M:%SZ)"; sleep $((attempt * 15)); continue
               fi
+              echo "telegram response at $(date -u +%H:%M:%SZ): $(http_body tg-response.json)"
               if ! jq -e '.ok == true' tg-response.json >/dev/null 2>&1; then
                 echo "Telegram rejected upload: $(http_body tg-response.json)"
                 sleep $((attempt * 15)); continue
