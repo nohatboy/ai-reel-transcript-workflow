@@ -11,15 +11,24 @@ on:
         required: false
         default: "1"
       eps:
-        description: "Comma-separated episodes for parallel render, e.g. 1,2,3"
+        description: "Comma list to render in parallel, e.g. 1,2,3 (empty = single ep)"
         required: false
+        default: ""
+      out_prefix:
+        description: "Output asset prefix — rendered-epNN.mp4 when rendered (per-page renders use rendered-<pagekey>)"
+        required: false
+        default: "rendered"
       show_badge:
         description: "Show channel badge (true/false)"
         required: false
         default: "false"
       cta_from_frame:
-        description: "Frame at which CTA appears (omit for no CTA)"
+        description: "Frame at which CTA appears (omit for no CTA; wins over cta_offset)"
         required: false
+      cta_offset:
+        description: "Frames before the end where CTA starts (30fps; omit for no CTA)"
+        required: false
+        default: ""
       badge_json:
         description: "Badge props JSON (omit for brand default)"
         required: false
@@ -72,9 +81,13 @@ jobs:
           show = os.environ.get("SHOW_BADGE", "false").lower()
           if show == "true":
               props["showBadge"] = True
-          cta = os.environ.get("CTA", "").strip()
+          cta = os.environ.get("CTA_FROM", "").strip()
           if cta:
-              props["ctaFromFrame"] = int(cta)
+              props["ctaFromFrame"] = int(float(cta))
+          else:
+              cta_offset = os.environ.get("CTA_OFFSET", "").strip()
+              if cta_offset:
+                  props["ctaFromFrame"] = max(0, int(round(dur * 30)) - int(float(cta_offset)))
           badge = os.environ.get("BADGE_JSON", "").strip()
           if badge:
               props["badge"] = json.loads(badge)
@@ -86,16 +99,20 @@ jobs:
           EP: ${{ steps.dur.outputs.ep }}
           DUR: ${{ steps.dur.outputs.duration }}
           SHOW_BADGE: ${{ inputs.show_badge }}
-          CTA: ${{ inputs.cta_from_frame }}
+          CTA_FROM: ${{ inputs.cta_from_frame }}
+          CTA_OFFSET: ${{ inputs.cta_offset }}
           BADGE_JSON: ${{ inputs.badge_json }}
       - name: Render with Remotion
         working-directory: subtitle-render
+        env:
+          OUT_PREFIX: ${{ inputs.out_prefix }}
         run: |
           set -uxo pipefail
           EP=$(printf "%02d" ${{ matrix.ep }})
+          OUT="../${OUT_PREFIX:-rendered}-ep${EP}.mp4"
           ok=0
           for attempt in 1 2; do
-            if npx remotion render Episode "../rendered-ep${EP}.mp4" \
+            if npx remotion render Episode "$OUT" \
               --gl=swiftshader \
               --browser-executable=/usr/bin/chromium-browser \
               --props="$(cat props.json)"; then ok=1; break; fi
@@ -103,15 +120,16 @@ jobs:
           done
           [ "$ok" = 1 ] || exit 1
           set -e
-          test -s "../rendered-ep${EP}.mp4"
-          size=$(stat -c%s "../rendered-ep${EP}.mp4")
+          test -s "$OUT"
+          size=$(stat -c%s "$OUT")
           if [ "$size" -le 10000 ]; then echo "rendered file too small: $size bytes"; exit 1; fi
           echo "rendered ep${EP}: $size bytes"
       - name: Upload rendered video to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUT_PREFIX: ${{ inputs.out_prefix }}
         run: |
           set -euxo pipefail
           EP=$(printf "%02d" ${{ matrix.ep }})
           TAG="${{ inputs.source_tag }}"
-          gh release upload "$TAG" "rendered-ep${EP}.mp4" --repo ${{ github.repository }} --clobber
+          gh release upload "$TAG" "${OUT_PREFIX:-rendered}-ep${EP}.mp4" --repo ${{ github.repository }} --clobber

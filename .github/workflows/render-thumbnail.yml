@@ -1,0 +1,128 @@
+name: render-thumbnail
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: "Release tag containing the background artwork asset"
+        required: true
+      ep:
+        description: "Single episode number (used if eps is empty)"
+        required: false
+        default: "1"
+      eps:
+        description: "Comma list to render in parallel, e.g. 1,2,3 (empty = single ep)"
+        required: false
+        default: ""
+      bg_asset:
+        description: "Release asset used as thumbnail artwork (copied into subtitle-render/public)"
+        required: false
+        default: "cover.jpg"
+      out_prefix:
+        description: "Output asset prefix — thumb-epNN.png when thumb (per-page renders use thumb-<pagekey>)"
+        required: false
+        default: "thumb"
+      label_map:
+        description: "JSON object mapping episode number to label number, e.g. {\"1\":1}; missing episodes use their own number"
+        required: false
+        default: ""
+      label_json:
+        description: "EpisodeLabel style props JSON (position/scale/fontWeight/textColor/bgColor)"
+        required: false
+        default: ""
+      watermark_json:
+        description: "Watermark props JSON (omit/empty for no watermark)"
+        required: false
+        default: ""
+
+jobs:
+  thumbnail:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ep: ${{ fromJSON(inputs.eps != '' && format('[{0}]', inputs.eps) || format('[{0}]', inputs.ep)) }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install system deps (chromium + ffmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y chromium-browser ffmpeg
+      - name: Install subtitle-render deps
+        working-directory: subtitle-render
+        run: npm install --loglevel=error
+      - name: Download background artwork
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BG_ASSET: ${{ inputs.bg_asset }}
+        run: |
+          set -euxo pipefail
+          mkdir -p subtitle-render/public
+          gh release download "${{ inputs.source_tag }}" --repo ${{ github.repository }} --dir subtitle-render/public --pattern "$BG_ASSET"
+          test -s "subtitle-render/public/$BG_ASSET"
+      - name: Build props
+        run: |
+          set -euxo pipefail
+          python - <<'PY'
+          import json, os
+          ep = int(os.environ["EP_NUM"])
+          fa = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+          label_map = {}
+          raw_map = os.environ.get("LABEL_MAP", "").strip()
+          if raw_map:
+              label_map = json.loads(raw_map)
+          label_no = int(label_map.get(str(ep), ep))
+          label = {"text": "قسمت " + str(label_no).translate(fa)}
+          raw_label = os.environ.get("LABEL_JSON", "").strip()
+          if raw_label:
+              label.update(json.loads(raw_label))
+          props = {"bgSrc": os.environ["BG_ASSET"], "label": label}
+          wm = os.environ.get("WATERMARK_JSON", "").strip()
+          if wm:
+              props["watermark"] = json.loads(wm)
+          with open("subtitle-render/props.json", "w") as f:
+              json.dump(props, f, ensure_ascii=False)
+          print(json.dumps(props, ensure_ascii=False))
+          PY
+        env:
+          EP_NUM: ${{ matrix.ep }}
+          BG_ASSET: ${{ inputs.bg_asset }}
+          LABEL_MAP: ${{ inputs.label_map }}
+          LABEL_JSON: ${{ inputs.label_json }}
+          WATERMARK_JSON: ${{ inputs.watermark_json }}
+      - name: Render thumbnail still (swiftshader)
+        working-directory: subtitle-render
+        env:
+          OUT_PREFIX: ${{ inputs.out_prefix }}
+        run: |
+          set -uxo pipefail
+          EP=$(printf "%02d" ${{ matrix.ep }})
+          OUT="../${OUT_PREFIX:-thumb}-ep${EP}.png"
+          ok=0
+          for attempt in 1 2; do
+            if npx remotion still Thumbnail "$OUT" \
+              --gl=swiftshader \
+              --browser-executable=/usr/bin/chromium-browser \
+              --props="$(cat props.json)"; then ok=1; break; fi
+            echo "thumbnail attempt $attempt failed for ep${EP}"
+          done
+          [ "$ok" = 1 ] || exit 1
+          set -e
+          test -s "$OUT"
+          size=$(stat -c%s "$OUT")
+          if [ "$size" -le 5000 ]; then echo "thumbnail file too small: $size bytes"; exit 1; fi
+          echo "thumbnail ep${EP}: $size bytes"
+      - name: Upload thumbnail to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUT_PREFIX: ${{ inputs.out_prefix }}
+        run: |
+          set -euxo pipefail
+          EP=$(printf "%02d" ${{ matrix.ep }})
+          TAG="${{ inputs.source_tag }}"
+          gh release upload "$TAG" "${OUT_PREFIX:-thumb}-ep${EP}.png" --repo ${{ github.repository }} --clobber
