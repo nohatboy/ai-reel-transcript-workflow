@@ -59,9 +59,52 @@ jobs:
           fi
           set -e
           python -m tiktok_drama --har ./tiktok.har episodes ${{ inputs.drama_id }} --json out/episodes.json
-          python -m tiktok_drama --har ./tiktok.har dramas --theme trending --limit 100 --json out/_dramas.json
-          python -c "import json; d=json.load(open('out/_dramas.json')); sel=[x for x in d['dramas'] if x['drama_id']=='${{ inputs.drama_id }}']; json.dump(sel[0] if sel else {}, open('out/drama.json','w',encoding='utf-8'), ensure_ascii=False, indent=2); import os; os.remove('out/_dramas.json')"
-          python -c "import json,urllib.request; d=json.load(open('out/drama.json')); url=d.get('cover',''); urllib.request.urlretrieve(url,'out/cover.jpg') if url else None; print('cover downloaded' if url else 'no cover')"
+          # Discovery is only for optional title/series metadata. Never use it
+          # as the source of the cover: the requested drama may be outside the
+          # first 100 trending results.
+          python -m tiktok_drama --har ./tiktok.har dramas --theme trending --limit 100 --json out/_dramas.json || echo "series metadata lookup failed; continuing with episode data"
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          drama_id = "${{ inputs.drama_id }}"
+          with open("out/episodes.json", encoding="utf-8") as f:
+              episodes = json.load(f).get("episodes", [])
+
+          cover_url = next((ep.get("cover") for ep in episodes if ep.get("cover")), "")
+          if not cover_url:
+              raise SystemExit(f"No episode cover URL returned for drama {drama_id}; refusing to create a release without cover.jpg")
+
+          drama = {"drama_id": drama_id, "cover": cover_url}
+          try:
+              with open("out/_dramas.json", encoding="utf-8") as f:
+                  rows = json.load(f).get("dramas", [])
+              drama.update(next((row for row in rows if row.get("drama_id") == drama_id), {}))
+          except (FileNotFoundError, json.JSONDecodeError):
+              pass
+          drama["cover"] = cover_url
+          with open("out/drama.json", "w", encoding="utf-8") as f:
+              json.dump(drama, f, ensure_ascii=False, indent=2)
+          if os.path.exists("out/_dramas.json"):
+              os.remove("out/_dramas.json")
+
+          request = urllib.request.Request(
+              cover_url,
+              headers={
+                  "User-Agent": "Mozilla/5.0",
+                  "Referer": "https://www.tiktok.com/",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              content_type = response.headers.get_content_type()
+              image = response.read()
+          if not content_type.startswith("image/") or not image:
+              raise SystemExit(f"Cover download returned invalid data (content-type={content_type}, bytes={len(image)})")
+          with open("out/cover.jpg", "wb") as f:
+              f.write(image)
+          print(f"cover downloaded from episode data ({len(image)} bytes, {content_type})")
+          PY
       - name: Upload artifact
         if: ${{ inputs.mode == 'download' }}
         uses: actions/upload-artifact@v4
