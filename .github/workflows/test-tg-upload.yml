@@ -97,9 +97,10 @@ jobs:
           # duration=0 and no thumbnail for uploads that omit them, so clients
           # show no cover/duration until the file is downloaded and parsed locally.
           if [ -z "${WIDTH:-}" ] || [ -z "${HEIGHT:-}" ]; then
-            dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$ASSET" 2>/dev/null || echo "")
-            WIDTH="${WIDTH:-${dims%%x*}}"
-            HEIGHT="${HEIGHT:-${dims##*x}}"
+            dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$ASSET" 2>/dev/null | head -n 1)
+            WIDTH="${WIDTH:-$(printf %s "$dims" | cut -dx -f1)}"
+            HEIGHT="${HEIGHT:-$(printf %s "$dims" | cut -dx -f2)}"
+            echo "probe dims=[$dims] -> ${WIDTH}x${HEIGHT}"
           fi
           if [ -z "${DURATION_SEC:-}" ]; then
             dur_raw=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ASSET" 2>/dev/null || echo "0")
