@@ -215,16 +215,30 @@ jobs:
               echo "downloaded $(stat -c%s "$asset" 2>/dev/null || echo '?') bytes at $(date -u +%H:%M:%SZ)"
               dur_raw=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$asset" 2>/dev/null || echo "0")
               duration_int=$(awk -v d="$dur_raw" 'BEGIN{printf "%d", d+0.5}')
-              dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$asset" 2>/dev/null || echo "")
-              width="${dims%%x*}"; height="${dims##*x}"
+              dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$asset" 2>/dev/null | head -n 1)
+              width=$(printf %s "$dims" | cut -dx -f1); height=$(printf %s "$dims" | cut -dx -f2)
+              # Per-episode cover frame: Telegram stores duration=0 and no
+              # thumbnail for uploads that omit them, so clients then show
+              # neither duration nor cover until the file is downloaded and
+              # parsed locally. Extract a frame (longest side <= 320) and send
+              # duration/width/height/thumbnail explicitly at upload time.
+              thumb_file="thumb-frame-ep${ep}.jpg"
+              ffmpeg -y -v error -ss 1 -i "$asset" -frames:v 1 -q:v 3 -vf "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease" "$thumb_file" 2>/dev/null || true
+              if [ ! -s "$thumb_file" ]; then thumb_file=""; fi
               # NOTE: chat_id may be an @channel username — curl -F treats a value
               # starting with @ as a filename (error 26), so literal fields use
-              # --form-string; only the file field uses -F.
+              # --form-string; only the file fields use -F.
               tg_args=(--form-string "chat_id=${CHANNEL_ID}" -F "video=@${asset}" --form-string "supports_streaming=true")
-              if [ -n "${width:-}" ] && [ -n "${height:-}" ] && [ "$width" != "$height" ]; then
+              if [ -n "${width:-}" ] && [ -n "${height:-}" ]; then
                 tg_args+=(--form-string "width=${width}" --form-string "height=${height}")
               fi
-              echo "telegram upload starting at $(date -u +%H:%M:%SZ) duration=${duration_int}s ${width}x${height}"
+              if [ "${duration_int:-0}" -gt 0 ] 2>/dev/null; then
+                tg_args+=(--form-string "duration=${duration_int}")
+              fi
+              if [ -n "${thumb_file:-}" ]; then
+                tg_args+=(-F "thumbnail=@${thumb_file}" --form-string "cover=attach://thumbnail")
+              fi
+              echo "telegram upload starting at $(date -u +%H:%M:%SZ) duration=${duration_int}s ${width}x${height} thumb=${thumb_file:-none}"
               if ! curl -sS --max-time 600 -w "\nHTTP %{http_code} time_total=%{time_total}s size_upload=%{size_upload}\n" "${tg_args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
                 echo "Telegram upload curl failed at $(date -u +%H:%M:%SZ)"; sleep $((attempt * 15)); continue
               fi
@@ -235,8 +249,12 @@ jobs:
               fi
               file_id=$(jq -r '.result.video.file_id' tg-response.json)
               message_id=$(jq -r '.result.message_id' tg-response.json)
+              thumb_file_id=$(jq -r '(.result.video.thumbnail.file_id) // (.result.video.cover[-1].file_id) // empty' tg-response.json)
               payload=$(jq -n --argjson ep "$ep" --arg fid "$file_id" --argjson dur "$duration_int" --argjson mid "$message_id" \
                 '{ep_number:$ep, file_id:$fid, channel_message_id:$mid, duration_sec:$dur}')
+              if [ -n "${thumb_file_id:-}" ]; then
+                payload=$(printf %s "$payload" | jq --arg t "$thumb_file_id" '.thumbnail_file_id=$t')
+              fi
               reg_code=$(curl -sS --retry 2 -o reg-response.json -w "%{http_code}" -X POST \
                 -H "Authorization: Bearer ${SHOP_API_KEY}" -H "Content-Type: application/json" \
                 -d "$payload" "${SHOP_BASE_URL}/api/dramas/${BOT_DRAMA_ID}/episodes/register" || echo "000")
@@ -254,7 +272,7 @@ jobs:
               echo "Shop register failed HTTP $reg_code: $(http_body reg-response.json)"
               sleep $((attempt * 15))
             done
-            rm -f "$asset"
+            rm -f "$asset" "thumb-frame-ep${ep}.jpg"
             if [ "$ok" = "1" ]; then
               uploaded=$((uploaded + 1))
               echo "Episode $ep OK"
