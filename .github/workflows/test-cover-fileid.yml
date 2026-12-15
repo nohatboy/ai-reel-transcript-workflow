@@ -1,0 +1,80 @@
+name: test-cover-fileid
+
+# Diagnostic: does Telegram accept a previously uploaded PHOTO file_id as the
+# `cover`/`thumbnail` of sendVideo-by-file_id, and do size limits matter?
+# Used 2026-12-15 to debug the shop bot showing no response on episode tap.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to download assets from
+        required: true
+        default: drama-7716797007230309428-37
+      asset:
+        description: Video asset name
+        required: true
+        default: rendered-ep01.mp4
+      cover_asset:
+        description: Cover photo asset name
+        required: true
+        default: cover.jpg
+      chat_id:
+        description: Telegram chat id to send test messages to
+        required: true
+        default: "733089022"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download assets and probe dimensions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "${{ inputs.tag }}" --pattern "${{ inputs.asset }}" --repo "${{ github.repository }}" --dir .
+          gh release download "${{ inputs.tag }}" --pattern "${{ inputs.cover_asset }}" --repo "${{ github.repository }}" --dir . --clobber
+          ls -lh "${{ inputs.asset }}" "${{ inputs.cover_asset }}"
+          echo "video: $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of csv=p=0:s=x "${{ inputs.asset }}")"
+          echo "cover: $(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of csv=p=0:s=x "${{ inputs.cover_asset }}")"
+
+      - name: Upload video, photo, then sendVideo-by-file_id attempts
+        env:
+          BOT_TOKEN: ${{ secrets.TEST_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          ASSET: ${{ inputs.asset }}
+          COVER_ASSET: ${{ inputs.cover_asset }}
+        run: |
+          set -u
+          TG="https://api.telegram.org/bot${BOT_TOKEN}"
+          curl -sS -o up.json -w "UPLOAD http=%{http_code}\n" \
+            --form-string "chat_id=${CHAT_ID}" -F "video=@${ASSET}" --form-string "supports_streaming=true" \
+            "${TG}/sendVideo"
+          echo "UPLOAD body: $(head -c 350 up.json)"
+          vid=$(jq -r '.result.video.file_id // empty' up.json)
+          echo "UPLOAD_OK=$([ -n "$vid" ] && echo yes || echo no) duration=$(jq -r '.result.video.duration // "?"' up.json) thumb=$(jq -r 'if .result.video.thumbnail then "yes" else "no" end' up.json)"
+          if [ -z "$vid" ]; then echo "::error::video upload failed"; exit 1; fi
+
+          curl -sS -o ph.json -w "PHOTO http=%{http_code}\n" \
+            --form-string "chat_id=${CHAT_ID}" -F "photo=@${COVER_ASSET}" \
+            "${TG}/sendPhoto"
+          echo "PHOTO body: $(head -c 200 ph.json)"
+          jq -r '.result.photo[] | "PHOTO_SIZE \(.width)x\(.height) file_size=\(.file_size // 0)"' ph.json
+          largest=$(jq -r '.result.photo | last | .file_id' ph.json)
+          smallest=$(jq -r '.result.photo | first | .file_id' ph.json)
+
+          attempt() {
+            label="$1"; shift
+            curl -sS -o att.json -w "ATTEMPT $label http=%{http_code}\n" "$@" "${TG}/sendVideo"
+            echo "ATTEMPT $label body: $(head -c 400 att.json)"
+            echo "ATTEMPT $label result: duration=$(jq -r '.result.video.duration // "-"' att.json 2>/dev/null) thumb=$(jq -r 'if .result.video.thumbnail then "yes" else "no" end' att.json 2>/dev/null) cover=$(jq -r 'if .result.video.cover then "yes" else "no" end' att.json 2>/dev/null) desc=$(jq -r '.description // "-"' att.json 2>/dev/null)"
+          }
+          attempt "cover+largest-photo" --form-string "chat_id=${CHAT_ID}" --form-string "video=${vid}" --form-string "cover=${largest}" --form-string "duration=70" --form-string "supports_streaming=true"
+          attempt "thumbnail+largest-photo" --form-string "chat_id=${CHAT_ID}" --form-string "video=${vid}" --form-string "thumbnail=${largest}" --form-string "duration=70" --form-string "supports_streaming=true"
+          attempt "cover+smallest-photo" --form-string "chat_id=${CHAT_ID}" --form-string "video=${vid}" --form-string "cover=${smallest}" --form-string "duration=70" --form-string "supports_streaming=true"
+          attempt "plain-fileid+duration" --form-string "chat_id=${CHAT_ID}" --form-string "video=${vid}" --form-string "duration=70" --form-string "supports_streaming=true"
