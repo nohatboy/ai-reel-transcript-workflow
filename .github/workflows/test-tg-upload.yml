@@ -27,6 +27,14 @@ on:
         description: Optional height metadata passed to sendVideo (empty = omit)
         required: false
         default: ""
+      duration_sec:
+        description: Optional duration metadata in seconds (empty = probe from file)
+        required: false
+        default: ""
+      inline_keyboard:
+        description: Optional reply_markup inline keyboard JSON
+        required: false
+        default: ""
       with_cover:
         description: Attach a cover extracted from the video (true/false)
         type: boolean
@@ -57,7 +65,7 @@ jobs:
           fi
           ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1 "${{ inputs.asset }}"
           if [ "${{ inputs.with_cover }}" = "true" ]; then
-            ffmpeg -y -v error -ss 1 -i "${{ inputs.asset }}" -frames:v 1 -q:v 3 cover.jpg
+            ffmpeg -y -v error -ss 1 -i "${{ inputs.asset }}" -frames:v 1 -q:v 3 -vf "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease" cover.jpg
             ls -lh cover.jpg
             ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1 cover.jpg
           fi
@@ -75,6 +83,8 @@ jobs:
           CAPTION: ${{ inputs.caption }}
           WIDTH: ${{ inputs.width }}
           HEIGHT: ${{ inputs.height }}
+          DURATION_SEC: ${{ inputs.duration_sec }}
+          INLINE_KEYBOARD: ${{ inputs.inline_keyboard }}
           WITH_COVER: ${{ inputs.with_cover }}
         run: |
           set -euo pipefail
@@ -83,15 +93,30 @@ jobs:
             exit 1
           fi
           start=$(date +%s)
+          # Probe real width/height/duration when not supplied: Telegram stores
+          # duration=0 and no thumbnail for uploads that omit them, so clients
+          # show no cover/duration until the file is downloaded and parsed locally.
+          if [ -z "${WIDTH:-}" ] || [ -z "${HEIGHT:-}" ]; then
+            dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$ASSET" 2>/dev/null || echo "")
+            WIDTH="${WIDTH:-${dims%%x*}}"
+            HEIGHT="${HEIGHT:-${dims##*x}}"
+          fi
+          if [ -z "${DURATION_SEC:-}" ]; then
+            dur_raw=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ASSET" 2>/dev/null || echo "0")
+            DURATION_SEC=$(awk -v d="$dur_raw" 'BEGIN{printf "%d", d+0.5}')
+          fi
+          echo "metadata: ${WIDTH}x${HEIGHT} duration=${DURATION_SEC}s"
           args=(
-            -F "chat_id=${CHAT_ID}"
+            --form-string "chat_id=${CHAT_ID}"
             -F "video=@${ASSET}"
-            -F "supports_streaming=true"
-            -F "caption=${CAPTION}"
+            --form-string "supports_streaming=true"
+            --form-string "caption=${CAPTION}"
           )
-          if [ -n "${WIDTH:-}" ]; then args+=(-F "width=${WIDTH}"); fi
-          if [ -n "${HEIGHT:-}" ]; then args+=(-F "height=${HEIGHT}"); fi
-          if [ "${WITH_COVER:-}" = "true" ]; then args+=(-F "thumbnail=@cover.jpg" -F "cover=attach://thumbnail"); fi
+          if [ -n "${WIDTH:-}" ]; then args+=(--form-string "width=${WIDTH}"); fi
+          if [ -n "${HEIGHT:-}" ]; then args+=(--form-string "height=${HEIGHT}"); fi
+          if [ -n "${DURATION_SEC:-}" ] && [ "$DURATION_SEC" != "0" ]; then args+=(--form-string "duration=${DURATION_SEC}"); fi
+          if [ -n "${INLINE_KEYBOARD:-}" ]; then args+=(--form-string "reply_markup=${INLINE_KEYBOARD}"); fi
+          if [ "${WITH_COVER:-}" = "true" ]; then args+=(-F "thumbnail=@cover.jpg" --form-string "cover=attach://thumbnail"); fi
           if ! curl -sS --fail-with-body "${args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
             echo "curl upload failed:"
             cat tg-response.json 2>/dev/null || true
