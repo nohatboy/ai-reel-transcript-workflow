@@ -1,0 +1,69 @@
+name: refresh-series-cover
+
+on:
+  workflow_dispatch:
+    inputs:
+      drama_id:
+        description: TikTok drama ID
+        required: true
+        type: string
+      release_tag:
+        description: Existing GitHub release tag for this drama
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    env:
+      HAR_B64: ${{ secrets.HAR_B64 }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DRAMA_ID: ${{ inputs.drama_id }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Decode HAR
+        run: echo "$HAR_B64" | base64 -d > ./tiktok.har
+      - name: Install TikTok drama client
+        run: pip install -e ./tiktok_drama
+      - name: Download cover from this drama's episode data
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" != "drama-${DRAMA_ID}-"* ]]; then
+            echo "::error::Release tag $RELEASE_TAG does not belong to drama $DRAMA_ID"
+            exit 1
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          python -m tiktok_drama --har ./tiktok.har episodes "$DRAMA_ID" --json episodes.json
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          with open("episodes.json", encoding="utf-8") as f:
+              episodes = json.load(f).get("episodes", [])
+          cover_url = next((ep.get("cover") for ep in episodes if ep.get("cover")), "")
+          if not cover_url:
+              raise SystemExit(f"No episode cover URL returned for drama {os.environ['DRAMA_ID']}")
+
+          request = urllib.request.Request(
+              cover_url,
+              headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.tiktok.com/"},
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              content_type = response.headers.get_content_type()
+              image = response.read()
+          if not content_type.startswith("image/") or not image:
+              raise SystemExit(f"Invalid cover response: content-type={content_type}, bytes={len(image)}")
+          with open("cover.jpg", "wb") as f:
+              f.write(image)
+          print(f"Downloaded {len(image)} cover bytes ({content_type})")
+          PY
+      - name: Replace cover.jpg in the existing release
+        run: gh release upload "$RELEASE_TAG" cover.jpg --repo "$GITHUB_REPOSITORY" --clobber
