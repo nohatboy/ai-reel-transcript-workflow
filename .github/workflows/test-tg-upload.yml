@@ -35,6 +35,10 @@ on:
         description: Optional reply_markup inline keyboard JSON
         required: false
         default: ""
+      inline_keyboard_b64:
+        description: Optional reply_markup inline keyboard JSON, base64-encoded UTF-8 (preferred; avoids shell quoting issues)
+        required: false
+        default: ""
       with_cover:
         description: Attach a cover extracted from the video (true/false)
         type: boolean
@@ -85,6 +89,7 @@ jobs:
           HEIGHT: ${{ inputs.height }}
           DURATION_SEC: ${{ inputs.duration_sec }}
           INLINE_KEYBOARD: ${{ inputs.inline_keyboard }}
+          INLINE_KEYBOARD_B64: ${{ inputs.inline_keyboard_b64 }}
           WITH_COVER: ${{ inputs.with_cover }}
         run: |
           set -euo pipefail
@@ -116,6 +121,9 @@ jobs:
           if [ -n "${WIDTH:-}" ]; then args+=(--form-string "width=${WIDTH}"); fi
           if [ -n "${HEIGHT:-}" ]; then args+=(--form-string "height=${HEIGHT}"); fi
           if [ -n "${DURATION_SEC:-}" ] && [ "$DURATION_SEC" != "0" ]; then args+=(--form-string "duration=${DURATION_SEC}"); fi
+          if [ -n "${INLINE_KEYBOARD_B64:-}" ]; then
+            INLINE_KEYBOARD=$(printf %s "$INLINE_KEYBOARD_B64" | base64 -d)
+          fi
           if [ -n "${INLINE_KEYBOARD:-}" ]; then args+=(--form-string "reply_markup=${INLINE_KEYBOARD}"); fi
           if [ "${WITH_COVER:-}" = "true" ]; then args+=(-F "thumbnail=@cover.jpg" --form-string "cover=attach://thumbnail"); fi
           if ! curl -sS --fail-with-body "${args[@]}" "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" -o tg-response.json; then
