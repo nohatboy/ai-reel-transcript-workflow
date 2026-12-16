@@ -217,6 +217,31 @@ jobs:
               duration_int=$(awk -v d="$dur_raw" 'BEGIN{printf "%d", d+0.5}')
               dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x "$asset" 2>/dev/null | head -n 1)
               width=$(printf %s "$dims" | cut -dx -f1); height=$(printf %s "$dims" | cut -dx -f2)
+              # Telegram's hosted Bot API rejects video uploads above 50 MB.
+              # Keep a generous margin for multipart metadata by encoding any
+              # larger release asset to a temporary, upload-only MP4 below 45 MB.
+              upload_asset="$asset"
+              asset_bytes=$(stat -c%s "$asset" 2>/dev/null || echo 0)
+              if [ "${asset_bytes:-0}" -gt 45000000 ] && [ "${duration_int:-0}" -gt 0 ]; then
+                target_bytes=42000000
+                video_bitrate=$(awk -v d="$dur_raw" -v size="$target_bytes" 'BEGIN { rate=int((size*8/d-96000)*0.90); if (rate < 350000) rate=350000; print rate }')
+                compact_asset="shop-upload-ep${ep}.mp4"
+                echo "Episode $ep is ${asset_bytes} bytes; encoding upload copy at ${video_bitrate}bps to stay below Telegram's file-size limit."
+                if ! ffmpeg -y -v error -i "$asset" -map 0:v:0 -map '0:a?' \
+                  -c:v libx264 -preset veryfast -b:v "$video_bitrate" -maxrate "$video_bitrate" \
+                  -bufsize "$((video_bitrate * 2))" -pix_fmt yuv420p -c:a aac -b:a 96k \
+                  -movflags +faststart "$compact_asset"; then
+                  echo "Telegram-size transcode failed for episode $ep."
+                  sleep $((attempt * 10)); continue
+                fi
+                compact_bytes=$(stat -c%s "$compact_asset" 2>/dev/null || echo 0)
+                echo "Episode $ep upload copy: ${compact_bytes} bytes."
+                if [ "${compact_bytes:-0}" -gt 48000000 ]; then
+                  echo "Telegram-size transcode remained above the safe upload limit for episode $ep."
+                  sleep $((attempt * 10)); continue
+                fi
+                upload_asset="$compact_asset"
+              fi
               # Per-episode cover frame: Telegram stores duration=0 and no
               # thumbnail for uploads that omit them, so clients then show
               # neither duration nor cover until the file is downloaded and
@@ -228,7 +253,7 @@ jobs:
               # NOTE: chat_id may be an @channel username — curl -F treats a value
               # starting with @ as a filename (error 26), so literal fields use
               # --form-string; only the file fields use -F.
-              tg_args=(--form-string "chat_id=${CHANNEL_ID}" -F "video=@${asset}" --form-string "supports_streaming=true")
+              tg_args=(--form-string "chat_id=${CHANNEL_ID}" -F "video=@${upload_asset}" --form-string "supports_streaming=true")
               if [ -n "${width:-}" ] && [ -n "${height:-}" ]; then
                 tg_args+=(--form-string "width=${width}" --form-string "height=${height}")
               fi
