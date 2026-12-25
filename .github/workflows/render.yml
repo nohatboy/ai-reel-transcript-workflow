@@ -49,8 +49,13 @@ jobs:
           node-version: "20"
       - name: Install system deps (chromium + ffmpeg)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y chromium-browser ffmpeg
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y chromium-browser ffmpeg && break
+            echo "apt attempt $attempt failed - retrying"
+            sudo dpkg --configure -a || true
+            sudo apt-get install -f -y || true
+          done
+          command -v chromium-browser >/dev/null 2>&1 || { echo 'chromium not installed'; exit 1; }
       - name: Install subtitle-render deps
         working-directory: subtitle-render
         run: npm install --loglevel=error
