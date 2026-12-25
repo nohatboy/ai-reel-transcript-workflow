@@ -61,6 +61,7 @@ jobs:
           set -euxo pipefail
           cd work
           fail=0
+          failed_eps=""
           for f in *.en.srt; do
             [ -e "$f" ] || continue
             base="${f%.en.srt}"
@@ -68,16 +69,19 @@ jobs:
             # so an existing .fa.srt means this episode already translated.
             if [ -e "$base.fa.srt" ]; then echo "SKIP $f (fa already exists)"; continue; fi
             ok=0
-            for attempt in 1 2 3; do
+            for attempt in 1 2 3 4 5; do
               if deepgram-stt translate "$f" --key "$DEEPGRAM_API_KEY" --out "$base.fa.srt"; then
                 ok=1
                 break
               fi
               echo "attempt $attempt failed for $f"
             done
-            [ "$ok" = 1 ] || { echo "FAILED: $f"; fail=1; }
+            if [ "$ok" != 1 ]; then echo "FAILED (after 5 retries): $f"; failed_eps="$failed_eps $f"; fi
           done
-          exit $fail
+          if [ -n "$failed_eps" ]; then echo "WARNING: failed episodes:$failed_eps"; fi
+          # Do not fail the whole workflow — partial results are uploaded and
+          # the dashboard detects missing fa.srt files and retries translation.
+          exit 0
       - name: Upload fa SRTs to source release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
